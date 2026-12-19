@@ -10,10 +10,11 @@
  *   - navigation  : network first, fall back to the cached index.html
  *   - same origin : stale-while-revalidate
  *   - data hosts  : stale-while-revalidate in a separate, trimmed cache
+ *   - as-goal.net : network first, cache only as the offline fallback
  *   - anything else: untouched (the browser handles it)
  */
-const SHELL_CACHE = 'magsport-shell-v1';
-const DATA_CACHE = 'magsport-data-v1';
+const SHELL_CACHE = 'magsport-shell-v2';
+const DATA_CACHE = 'magsport-data-v2';
 const SHELL = [
   './',
   './index.html',
@@ -30,9 +31,14 @@ const DATA_HOSTS = [
   'sports.core.api.espn.com',
   'webws.365scores.com',
   'a.espncdn.com',
-  'a.espncdn.com',
   'imagecache.365scores.com',
+  'as-goal.net',
+  'www.as-goal.net',
 ];
+
+/* Today's channel/commentator table. It is kept for offline use, but never
+ * served ahead of the network: a cached table is only the fallback. */
+const FRESH_HOSTS = ['as-goal.net', 'www.as-goal.net'];
 const DATA_MAX = 400;
 
 self.addEventListener('install', (event) => {
@@ -86,6 +92,24 @@ async function staleWhileRevalidate(request, cacheName) {
   });
 }
 
+async function networkFirst(request, cacheName) {
+  const cache = await caches.open(cacheName);
+  try {
+    const res = await fetch(request);
+    if (res && (res.ok || res.type === 'opaque')) {
+      cache.put(request, res.clone()).then(() => trim(cacheName, DATA_MAX)).catch(() => {});
+    }
+    return res;
+  } catch (e) {
+    const hit = await cache.match(request);
+    if (hit) return hit;
+    return new Response(JSON.stringify({ offline: true }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
@@ -112,6 +136,11 @@ self.addEventListener('fetch', (event) => {
 
   if (url.origin === self.location.origin) {
     event.respondWith(staleWhileRevalidate(request, SHELL_CACHE));
+    return;
+  }
+
+  if (FRESH_HOSTS.indexOf(url.hostname) !== -1) {
+    event.respondWith(networkFirst(request, DATA_CACHE));
     return;
   }
 
